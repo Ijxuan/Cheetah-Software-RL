@@ -30,3 +30,11 @@ add_executable(navigation_command_test tests/navigation_command_test.cpp)
 target_link_libraries(navigation_command_test robot)
 add_test(NAME navigation_command COMMAND navigation_command_test)
 set_tests_properties(navigation_command PROPERTIES TIMEOUT 15)
+
+add_executable(motor_feedback_test tests/motor_feedback_test.cpp)
+target_link_libraries(motor_feedback_test robot)
+add_test(NAME motor_feedback COMMAND motor_feedback_test)
+set_tests_properties(motor_feedback PROPERTIES TIMEOUT 15)
+
+add_executable(motor_feedback_log tools/motor_feedback_log.cpp)
+target_link_libraries(motor_feedback_log lcm)

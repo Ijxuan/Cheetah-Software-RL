@@ -20,6 +20,7 @@ lcm-types/wincontrollerlcm
 lcm-types/file_list.txt
 lcm-types/cpp/*
 !lcm-types/cpp/rl_*_lcmt.hpp
+!lcm-types/cpp/motor_feedback_lcmt.hpp
 lcm-types/lcmtypes/*
 lcm-types/python/*
 !lcm-types/python/rl_*_lcmt.py

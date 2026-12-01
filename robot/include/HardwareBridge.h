@@ -28,6 +28,7 @@
 #include "microstrain_lcmt.hpp"
 #include "ecat_command_t.hpp"
 #include "ecat_data_t.hpp"
+#include "rt/MotorFeedback.h"
 
 
 
@@ -110,8 +111,12 @@ class MiniCheetahHardwareBridge : public HardwareBridge {
   void abort(const char* reason);
 
  private:
+  void publishMotorFeedback();
+
   VectorNavData _vectorNavData;
   lcm::LCM _spiLcm;
+  MotorFeedback _motorFeedback;
+  MotorFeedbackQueue _motorFeedbackQueue;
   lcm::LCM _microstrainLcm;
   std::thread _microstrainThread;
   LordImu _microstrainImu;

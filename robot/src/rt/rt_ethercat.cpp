@@ -6,8 +6,10 @@
 #include <time.h>
 #include <stdint.h>
 #include <mutex>
+#include <chrono>
 #include "soem/soem.h"
 #include "rt/mit_motor_protocol.h"
+#include "rt/MotorFeedback.h"
 #include "SimUtilities/ti_boardcontrol.h"
 
 // SOEM v2 exposes context-based ecx_* APIs. Keep existing call sites by
@@ -193,9 +195,10 @@ static float robot_tau_to_motor_tauff(int leg_idx, int joint_idx, float robot_ta
 static int decode_mit_feedback_with_channel(int channel_idx,
                                             const uint8 data[CAN_DATA_LEN_FIXED],
                                             int* leg_idx, int* joint_idx,
-                                            float* q, float* dq, float* tau) {
+                                            float* q, float* dq, float* tau,
+                                            uint16_t* feedback_code) {
   if (data == NULL || leg_idx == NULL || joint_idx == NULL ||
-      q == NULL || dq == NULL || tau == NULL) {
+      q == NULL || dq == NULL || tau == NULL || feedback_code == NULL) {
     return 0;
   }
 
@@ -214,6 +217,7 @@ static int decode_mit_feedback_with_channel(int channel_idx,
   *q = uint_to_float(p_uint, kMitPMin, kMitPMax, 16);
   *dq = uint_to_float(v_uint, kMitVMin, kMitVMax, 12);
   *tau = uint_to_float(t_uint, kMitTMin, kMitTMax, 12);
+  *feedback_code = static_cast<uint16_t>(t_uint);
   return 1;
 }
 
@@ -342,22 +346,22 @@ static int can_send_fixed8(ec_slavet *slave, int channel, uint32 can_id,
   return 1;
 }
 
-static int can_recv_fixed8(const ec_slavet *slave, int channel, uint32 *can_id,
-                           uint8 data[CAN_DATA_LEN_FIXED]) {
+static int can_recv_fixed8(const uint8_t* input, std::size_t input_size,
+                           int channel, uint32 *can_id, uint8 data[CAN_DATA_LEN_FIXED]) {
   uint16 offset = 0;
   const uint8 *base = NULL;
 
-  if ((slave == NULL) || (can_id == NULL) || (data == NULL) || (slave->inputs == NULL)) {
+  if (input == nullptr || can_id == nullptr || data == nullptr) {
     return 0;
   }
   if (!get_channel_offset(channel, &offset)) {
     return 0;
   }
-  if (slave->Ibytes < (uint32)(offset + CAN_CHANNEL_SIZE)) {
+  if (input_size < static_cast<std::size_t>(offset + CAN_CHANNEL_SIZE)) {
     return 0;
   }
 
-  base = slave->inputs + offset;
+  base = input + offset;
   // 回报帧可能是 6 字节（MIT 常见），不一定固定 8 字节。
   // 这里只做“至少有 6 字节”的校验，随后按实际 DLC 拷贝到本地 8 字节缓冲。
   const uint8 dlc = base[4];
@@ -557,7 +561,7 @@ void rt_ethercat_init(const char* ifname) {
  * In Simulation, send data over LCM
  * On the robt, verify the EtherCAT connection is still healthy, send data, receive data, and check for lost packets
  */
-void rt_ethercat_run()
+void rt_ethercat_run(MotorFeedback* feedback)
 {
   if(!ecat_initialized || !inOP)
   {
@@ -588,8 +592,12 @@ void rt_ethercat_run()
   //receive
   data_mutex.lock();
   wkc = ec_receive_processdata(EC_TIMEOUTRET);
+  if (feedback) {
+    const auto received_at = std::chrono::system_clock::now().time_since_epoch();
+    const auto utime = std::chrono::duration_cast<std::chrono::microseconds>(received_at);
+    feedback->beginCycle(utime.count(), wkc != EC_NOFRAME && wkc >= expectedWKC);
+  }
   data_mutex.unlock();
-
 
   //check for dropped packet
   if (wkc == EC_NOFRAME) {
@@ -606,7 +614,7 @@ void rt_ethercat_run()
   wkc_err_iteration_count++;
 }
 
-void rt_ethercat_get_data(TiBoardData* data) {
+void rt_ethercat_get_data(TiBoardData* data, MotorFeedback* feedback) {
   data_mutex.lock();
 
   if (data == nullptr || ec_slavecount < 1) {
@@ -620,41 +628,55 @@ void rt_ethercat_get_data(TiBoardData* data) {
     g_board_data_inited = true;
   }
 
+  rt_ethercat_decode_input(slave->inputs, slave->Ibytes, g_latest_board_data,
+                           data, feedback);
+  feedback_monitor_tick_print(data, slave);
+  data_mutex.unlock();
+}
+
+void rt_ethercat_decode_input(const uint8_t* input, std::size_t input_size,
+                             TiBoardData* cache, TiBoardData* data,
+                             MotorFeedback* feedback) {
   // 1) 按顺序读取 4 路 CAN 通道的从站输入PDO
   for (int channel_idx = 0; channel_idx < CAN_CHANNEL_COUNT; channel_idx++) {
     uint32 can_id = 0;
     uint8 can_data[CAN_DATA_LEN_FIXED] = {0};
-    if (can_recv_fixed8(slave, channel_idx + 1, &can_id, can_data)) {
+    if (can_recv_fixed8(input, input_size, channel_idx + 1, &can_id, can_data)) {
       // 2) 按协议判断消息类型：
       //    电机回报帧: CAN ID=0, 数据第1字节(data[0])是电机ID
       if (can_id == 0) {
         int leg_idx = -1;
         int joint_idx = -1;
         float q = 0.f, dq = 0.f, tau = 0.f;
+        uint16_t feedback_code = 0;
         // 3) 解包MIT回报数据，并根据“通道+电机ID”映射到 leg/joint
         if (decode_mit_feedback_with_channel(channel_idx, can_data, &leg_idx,
-                                             &joint_idx, &q, &dq, &tau)) {
+                                             &joint_idx, &q, &dq, &tau, &feedback_code)) {
           // 3.1) 电机坐标 -> 程序关节坐标（迁移 SPI 的 side_sign + offset）
           q = motor_pos_to_robot_q(leg_idx, joint_idx, q);
           dq = motor_vel_to_robot_dq(leg_idx, joint_idx, dq);
 
-          // 4) 将解包后的角度/角速度/电流写入对应腿与关节
-          g_latest_board_data[leg_idx].q[joint_idx] = q;
-          g_latest_board_data[leg_idx].dq[joint_idx] = dq;
-          g_latest_board_data[leg_idx].tau[joint_idx] = tau;
+          // 4) 将解包后的角度、角速度和回报映射值写入对应腿与关节
+          cache[leg_idx].q[joint_idx] = q;
+          cache[leg_idx].dq[joint_idx] = dq;
+          cache[leg_idx].tau[joint_idx] = tau;
 
           // Keep these aliases consistent for existing debug/LCM outputs.
-          g_latest_board_data[leg_idx].position[joint_idx] = q;
-          g_latest_board_data[leg_idx].velocity[joint_idx] = dq;
-          g_latest_board_data[leg_idx].force[joint_idx] = tau;
+          cache[leg_idx].position[joint_idx] = q;
+          cache[leg_idx].velocity[joint_idx] = dq;
+          cache[leg_idx].force[joint_idx] = tau;
+
+          if (feedback) {
+            feedback->observe(leg_idx, joint_idx, can_data, feedback_code, tau, q, dq);
+          }
         }
       } else {
         // 兼容旧诊断帧：非电机回报时按原格式记录计数信息
         const int leg_idx = channel_to_leg_idx(channel_idx);
         if (leg_idx >= 0) {
-          g_latest_board_data[leg_idx].loop_count_ti = can_id;
-          g_latest_board_data[leg_idx].ethercat_count_ti = read_u32_be(can_data);
-          g_latest_board_data[leg_idx].microtime_ti = read_u32_be(can_data + 4);
+          cache[leg_idx].loop_count_ti = can_id;
+          cache[leg_idx].ethercat_count_ti = read_u32_be(can_data);
+          cache[leg_idx].microtime_ti = read_u32_be(can_data + 4);
         }
       }
     }
@@ -662,13 +684,9 @@ void rt_ethercat_get_data(TiBoardData* data) {
     // 5) 将每条腿聚合后的最新状态复制到输出参数
     const int leg_idx = channel_to_leg_idx(channel_idx);
     if (leg_idx >= 0) {
-      data[leg_idx] = g_latest_board_data[leg_idx];
+      data[leg_idx] = cache[leg_idx];
     }
   }
-
-  feedback_monitor_tick_print(data, slave);
-
-  data_mutex.unlock();
 }
 
 void rt_ethercat_set_command(TiBoardCommand* command) {

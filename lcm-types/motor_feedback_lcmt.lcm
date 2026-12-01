@@ -1,0 +1,14 @@
+struct motor_feedback_lcmt {
+    const int8_t NEVER_RECEIVED = 0, CACHED = 1,
+                 PDO_CHANGED = 2, REPEATED_PDO = 3;
+
+    int64_t cycle_seq;
+    int64_t cycle_utime;          // Host EtherCAT receive time, Unix microseconds
+    int64_t observed_utime[12];   // Last PDO_CHANGED time, zero before first observation
+    int8_t status[12];
+    int16_t feedback_code[12];    // Unsigned 12-bit drive code, -1 before first observation
+    float feedback_scaled[12];    // Existing [-32, 32] mapping, physical unit unverified
+    float q[12];                 // Joint angle, rad
+    float qd[12];                // Joint velocity, rad/s
+    float q_des[12];              // Bridge command snapshot, rad
+}

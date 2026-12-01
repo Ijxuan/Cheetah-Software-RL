@@ -392,6 +392,11 @@ void MiniCheetahHardwareBridge::run() {
       rapid_rl::build_config::kEthercatRtPriority);
   ecatTask.start();
 
+  PeriodicMemberFunction<MiniCheetahHardwareBridge> motorFeedbackTask(
+      &taskManager, .002, "motor-feedback",
+      &MiniCheetahHardwareBridge::publishMotorFeedback, this);
+  motorFeedbackTask.start();
+
   // microstrain
   if(_microstrainInit)
     _microstrainThread = std::thread(&MiniCheetahHardwareBridge::runMicrostrain, this);
@@ -541,8 +546,8 @@ void MiniCheetahHardwareBridge::runSpi() {
   }
 
   rt_ethercat_set_command(_tiBoardCommand);
-  rt_ethercat_run();
-  rt_ethercat_get_data(_tiBoardData);
+  rt_ethercat_run(&_motorFeedback);
+  rt_ethercat_get_data(_tiBoardData, &_motorFeedback);
 
   for (int leg = 0; leg < 4; leg++) {
     _spiData.q_abad[leg] = _tiBoardData[leg].q[0];
@@ -554,10 +559,20 @@ void MiniCheetahHardwareBridge::runSpi() {
     _spiData.flags[leg] = _tiBoardData[leg].loop_count_ti;
   }
 
+  _motorFeedbackQueue.push(_motorFeedback.withCommands(_tiBoardCommand));
+
   // SPI LCM message types are spi_data_t/spi_command_t.
   // Keep these channels disabled during EtherCAT transition.
   // _spiLcm.publish("spi_data", &_spiData);
   // _spiLcm.publish("spi_command", &_spiCommand);
+}
+
+void MiniCheetahHardwareBridge::publishMotorFeedback() {
+  motor_feedback_lcmt message;
+  // Bound work per wake when the consumer is catching up.
+  for (int count = 0; count < 32 && _motorFeedbackQueue.pop(message); ++count) {
+    _spiLcm.publish(kMotorFeedbackChannel, &message);
+  }
 }
 
 void Cheetah3HardwareBridge::runEcat() {
