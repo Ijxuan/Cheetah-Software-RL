@@ -217,6 +217,11 @@ cmake --build build-onnx --target mit_ctrl -j4
 `cmake -S ...` 配置命令，再编译。关闭 sim 后，之前生成的 `build-onnx/sim/sim`
 可能仍保留在磁盘上，但不会继续参与构建。
 
+Mini Cheetah 实机模式默认开启 `ECAT_ENABLE_MOTOR_FEEDBACK_LOG=ON`。
+`mit_ctrl` 在当前终端每秒打印一次原始电机角与补偿后关节角，单位为度。
+关闭时用 `cmake -S . -B build-onnx -DECAT_ENABLE_MOTOR_FEEDBACK_LOG=OFF`
+重新配置并编译 `mit_ctrl`。详见[电机角度对照表及开关](docs/motor_feedback.md#终端角度对照表)。
+
 需要运行离线验证时，再编译测试和基准目标：
 
 ```bash

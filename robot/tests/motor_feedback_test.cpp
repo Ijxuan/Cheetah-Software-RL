@@ -124,15 +124,15 @@ int main(int argc, char* argv[]) {
   check(lcm.subscribe(kMotorFeedbackChannel, &Subscription::handle, &subscription),
         "subscribe failed");
 
+  MotorFeedbackSample sample;
   auto runCycle = [&](const Input& image, int64_t utime, bool receive_ok) {
     const int prior_calls = subscription.calls;
     feedback.beginCycle(utime, receive_ok);
     rt_ethercat_decode_input(image.data(), image.size(), cache, board, &feedback);
     rt_ethercat_decode_input(image.data(), image.size(), control_cache, control_board, nullptr);
     check(queue.push(feedback.withCommands(commands)), "enqueue failed");
-    Message message;
-    check(queue.pop(message), "dequeue failed");
-    check(lcm.publish(kMotorFeedbackChannel, &message) == 0 &&
+    check(queue.pop(sample), "dequeue failed");
+    check(lcm.publish(kMotorFeedbackChannel, &sample.message) == 0 &&
               lcm.handleTimeout(100) > 0 && subscription.calls == prior_calls + 1,
           "LCM subscription did not decode the published message");
     check(subscription.received.cycle_utime == utime, "cycle timestamp mismatch");
@@ -141,6 +141,12 @@ int main(int argc, char* argv[]) {
 
   Input image{};
   const auto initial = runCycle(image, start, true);
+#if ECAT_ENABLE_MOTOR_FEEDBACK_LOG
+  MotorFeedbackDisplay display;
+  const MotorFeedbackDisplay::Clock::time_point now{};
+  check(display.formatIfDue(sample, now).find("FR   |       --       --       --|       --") !=
+            std::string::npos, "missing motor and joint angles must not appear as zero");
+#endif
   for (int i = 0; i < 12; ++i) {
     check(initial.status[i] == Message::NEVER_RECEIVED && initial.feedback_code[i] == -1 &&
               initial.observed_utime[i] == 0 && std::isnan(initial.q[i]) &&
@@ -171,6 +177,9 @@ int main(int argc, char* argv[]) {
   const auto all = subscription.received;
   for (int i = 0; i < 12; ++i) {
     const float p = (32768 + i * 451) * 25.f / 65535.f - 12.5f;
+#if ECAT_ENABLE_MOTOR_FEEDBACK_LOG
+    expectNear(sample.motor_q[i], p, "raw motor angle must precede offset and sign");
+#endif
     const float v = (2048 + i * 37) * 60.f / 4095.f - 30.f;
     check(all.feedback_code[i] == codes[i], "cached raw code mismatch");
     expectNear(all.feedback_scaled[i], codes[i] * 64.f / 4095.f - 32.f,
@@ -178,6 +187,23 @@ int main(int argc, char* argv[]) {
     expectNear(all.q[i], (p - offsets[i]) * signs[i], "joint angle direction mismatch");
     expectNear(all.qd[i], v * signs[i], "joint velocity direction mismatch");
   }
+
+#if ECAT_ENABLE_MOTOR_FEEDBACK_LOG
+  check(display.formatIfDue(sample, now + std::chrono::milliseconds(999)).empty(),
+        "motor display must not print twice within a second");
+  const auto table = display.formatIfDue(sample, now + std::chrono::seconds(1));
+  check(table.find("[EtherCAT] Motor Feedback (deg)") == 0 &&
+            table.find("FR   |     0.01     9.87    19.73|    -0.01    75.55   124.66") !=
+                std::string::npos &&
+            table.find("RL   |    88.73    98.59   108.44|    88.73    13.17   252.83") !=
+                std::string::npos, "wrong motor/joint columns, degrees or leg order");
+  std::cout << table;
+  auto stale = sample;
+  stale.message.cycle_utime += 1000000;
+  check(display.formatIfDue(stale, now + std::chrono::seconds(2)).find("RL   |       --") !=
+            std::string::npos, "stale angles must be marked unavailable");
+  const float last_motor_q = sample.motor_q[11];
+#endif
 
   image[3 * 75 + 4] = 0; // Back-left reply absent.
   image[2 * 75 + 3] = 42; // Back-right diagnostic frame.
@@ -196,6 +222,9 @@ int main(int argc, char* argv[]) {
   auto failed = runCycle(image, start + 5000, false);
   check(failed.status[11] == Message::CACHED && failed.feedback_code[11] == codes[11],
         "failed receive must retain cache");
+#if ECAT_ENABLE_MOTOR_FEEDBACK_LOG
+  expectNear(sample.motor_q[11], last_motor_q, "failed receive must retain raw angle");
+#endif
   auto recovered = runCycle(image, start + 6000, true);
   check(recovered.status[11] == Message::PDO_CHANGED && recovered.feedback_code[11] == 777 &&
             recovered.observed_utime[11] == start + 6000 && recovered.cycle_seq == 7,
@@ -228,13 +257,13 @@ int main(int argc, char* argv[]) {
         "CAN command payload changed");
 
   for (int i = 0; i < 256; ++i) {
-    recovered.cycle_seq = i;
-    check(queue.push(recovered), "queue filled before capacity");
+    sample.message.cycle_seq = i;
+    check(queue.push(sample), "queue filled before capacity");
   }
-  check(!queue.push(recovered), "queue must drop an overflowing cycle");
+  check(!queue.push(sample), "queue must drop an overflowing cycle");
   for (int i = 0; i < 256; ++i) {
-    Message next;
-    check(queue.pop(next) && next.cycle_seq == i, "queue lost its publish order");
+    MotorFeedbackSample next;
+    check(queue.pop(next) && next.message.cycle_seq == i, "queue lost its publish order");
   }
 
   if (argc == 2) {

@@ -117,6 +117,9 @@ class MiniCheetahHardwareBridge : public HardwareBridge {
   lcm::LCM _spiLcm;
   MotorFeedback _motorFeedback;
   MotorFeedbackQueue _motorFeedbackQueue;
+#if ECAT_ENABLE_MOTOR_FEEDBACK_LOG
+  MotorFeedbackDisplay _motorFeedbackDisplay;
+#endif
   lcm::LCM _microstrainLcm;
   std::thread _microstrainThread;
   LordImu _microstrainImu;

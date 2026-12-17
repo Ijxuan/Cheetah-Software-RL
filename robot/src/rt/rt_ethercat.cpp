@@ -42,10 +42,6 @@ static void ec_close() { ecx_close(&ec_context); }
 #define CAN_DLC_FIXED 8
 #define CAN_DATA_LEN_FIXED 8
 
-#ifndef ECAT_ENABLE_MOTOR_FEEDBACK_LOG
-#define ECAT_ENABLE_MOTOR_FEEDBACK_LOG 0
-#endif
-
 static char IOmap[4096];                 // SOEM 过程数据映射区（主站PDO内存镜像）
 static int expectedWKC;                  // 期望工作计数值（用于链路健康检查）
 static volatile int wkc;                 // 当前周期实际工作计数值
@@ -220,74 +216,6 @@ static int decode_mit_feedback_with_channel(int channel_idx,
   *feedback_code = static_cast<uint16_t>(t_uint);
   return 1;
 }
-
-#if ECAT_ENABLE_MOTOR_FEEDBACK_LOG
-static uint64_t g_joint_q_print_last_ns = 0;  // 关节角打印上次时间戳（1Hz）
-static uint64_t g_raw_input_print_last_ns = 0;  // 原始输入PDO打印上次时间戳（1Hz）
-
-static uint64_t monotonic_time_ns_always() {
-  timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-}
-
-static void print_all_joint_q_once_per_sec(const TiBoardData* data) {
-  if (data == NULL) {
-    return;
-  }
-
-  const uint64_t now_ns = monotonic_time_ns_always();
-  if (g_joint_q_print_last_ns != 0 &&
-      (now_ns - g_joint_q_print_last_ns) < 1000000000ULL) {
-    return;
-  }
-
-  g_joint_q_print_last_ns = now_ns;
-  printf("[EtherCAT][Q] FR: %.6f %.6f %.6f | FL: %.6f %.6f %.6f | RR: %.6f %.6f %.6f | RL: %.6f %.6f %.6f\n",
-         data[0].q[0], data[0].q[1], data[0].q[2],
-         data[1].q[0], data[1].q[1], data[1].q[2],
-         data[2].q[0], data[2].q[1], data[2].q[2],
-         data[3].q[0], data[3].q[1], data[3].q[2]);
-}
-
-static void print_raw_input_pdo_once_per_sec(const ec_slavet* slave) {
-  if (slave == NULL || slave->inputs == NULL) {
-    return;
-  }
-
-  const uint64_t now_ns = monotonic_time_ns_always();
-  if (g_raw_input_print_last_ns != 0 &&
-      (now_ns - g_raw_input_print_last_ns) < 1000000000ULL) {
-    return;
-  }
-
-  g_raw_input_print_last_ns = now_ns;
-  const int raw_len = (slave->Ibytes >= 300) ? 300 : (int)slave->Ibytes;
-  const uint8* raw = slave->inputs;
-  printf("[EtherCAT][RAW] Slave->Master input PDO (%d bytes):\n", raw_len);
-  for (int i = 0; i < raw_len; i++) {
-    if ((i % 16) == 0) {
-      printf("  [%03d] ", i);
-    }
-    printf("%02X ", raw[i]);
-    if ((i % 16) == 15 || i == raw_len - 1) {
-      printf("\n");
-    }
-  }
-}
-
-static void feedback_monitor_tick_print(const TiBoardData* data,
-                                        const ec_slavet* slave) {
-  print_all_joint_q_once_per_sec(data);
-  print_raw_input_pdo_once_per_sec(slave);
-}
-#else
-static void feedback_monitor_tick_print(const TiBoardData* data,
-                                        const ec_slavet* slave) {
-  (void)data;
-  (void)slave;
-}
-#endif
 
 // EtherCAT process image for this slave stores CAN ID in big-endian order.
 static void write_u32_be(uint8 *dst, uint32 value) {
@@ -630,7 +558,6 @@ void rt_ethercat_get_data(TiBoardData* data, MotorFeedback* feedback) {
 
   rt_ethercat_decode_input(slave->inputs, slave->Ibytes, g_latest_board_data,
                            data, feedback);
-  feedback_monitor_tick_print(data, slave);
   data_mutex.unlock();
 }
 
@@ -653,7 +580,8 @@ void rt_ethercat_decode_input(const uint8_t* input, std::size_t input_size,
         if (decode_mit_feedback_with_channel(channel_idx, can_data, &leg_idx,
                                              &joint_idx, &q, &dq, &tau, &feedback_code)) {
           // 3.1) 电机坐标 -> 程序关节坐标（迁移 SPI 的 side_sign + offset）
-          q = motor_pos_to_robot_q(leg_idx, joint_idx, q);
+          const float motor_q = q;
+          q = motor_pos_to_robot_q(leg_idx, joint_idx, motor_q);
           dq = motor_vel_to_robot_dq(leg_idx, joint_idx, dq);
 
           // 4) 将解包后的角度、角速度和回报映射值写入对应腿与关节
@@ -667,7 +595,8 @@ void rt_ethercat_decode_input(const uint8_t* input, std::size_t input_size,
           cache[leg_idx].force[joint_idx] = tau;
 
           if (feedback) {
-            feedback->observe(leg_idx, joint_idx, can_data, feedback_code, tau, q, dq);
+            feedback->observe(leg_idx, joint_idx, can_data, feedback_code,
+                              tau, motor_q, q, dq);
           }
         }
       } else {

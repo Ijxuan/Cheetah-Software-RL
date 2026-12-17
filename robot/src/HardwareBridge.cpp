@@ -9,6 +9,7 @@
 
 #include <sys/mman.h>
 #include <unistd.h>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include "Configuration.h"
@@ -568,11 +569,22 @@ void MiniCheetahHardwareBridge::runSpi() {
 }
 
 void MiniCheetahHardwareBridge::publishMotorFeedback() {
-  motor_feedback_lcmt message;
+  MotorFeedbackSample sample;
+  int count = 0;
   // Bound work per wake when the consumer is catching up.
-  for (int count = 0; count < 32 && _motorFeedbackQueue.pop(message); ++count) {
-    _spiLcm.publish(kMotorFeedbackChannel, &message);
+  for (; count < 32 && _motorFeedbackQueue.pop(sample); ++count) {
+    _spiLcm.publish(kMotorFeedbackChannel, &sample.message);
   }
+#if ECAT_ENABLE_MOTOR_FEEDBACK_LOG
+  // Print the last sample in this batch, outside the EtherCAT task and its lock.
+  if (count > 0) {
+    const auto table = _motorFeedbackDisplay.formatIfDue(
+        sample, MotorFeedbackDisplay::Clock::now());
+    if (!table.empty()) {
+      std::fputs(table.c_str(), stdout);
+    }
+  }
+#endif
 }
 
 void Cheetah3HardwareBridge::runEcat() {

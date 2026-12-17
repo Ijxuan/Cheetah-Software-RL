@@ -2,6 +2,7 @@
 #define RAPID_RL_BUILD_CONFIG_H
 
 #cmakedefine01 NAVIGATION_CONTROLLER_SWITCH_ENABLED
+#cmakedefine01 ECAT_ENABLE_MOTOR_FEEDBACK_LOG
 
 namespace rapid_rl {
 namespace build_config {

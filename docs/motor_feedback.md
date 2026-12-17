@@ -1,5 +1,32 @@
 # Mini Cheetah 电机反馈记录
 
+## 终端角度对照表
+
+CMake 编译开关 `ECAT_ENABLE_MOTOR_FEEDBACK_LOG` 默认开启（`ON`）。运行 Mini Cheetah 实机模式时，`mit_ctrl` 在当前终端每秒打印一次下表，无需另开终端或启动订阅工具。下例取自离线测试构造的 CAN 回包。
+
+```text
+[EtherCAT] Motor Feedback (deg)
+       |       原始电机角度        |      补偿后关节角度
+       |     Abad      Hip     Knee|     Abad      Hip     Knee
+  FR   |     0.01     9.87    19.73|    -0.01    75.55   124.66
+  FL   |    29.58    39.44    49.30|   -29.58   124.86   193.68
+  RR   |    59.16    69.01    78.87|    59.16  -154.43    65.51
+  RL   |    88.73    98.59   108.44|    88.73    13.17   252.83
+```
+
+每组依次为 Abad（外展）、Hip（大腿）、Knee（小腿），单位为度，保留两位小数。左侧为 CAN 回包的 16 位位置字段解码所得的电机角，右侧为同一回包经零位和安装方向修正后的关节角。四腿各关节按最近一次有效反馈展示，采样时刻可能不同。尚未收到有效反馈或连续至少 1 秒未确认回包内容更新时，两侧对应位置均显示 `--`。连续相同的报文也可能触发此标记。
+
+在仓库根目录复用已配置的构建目录，执行以下命令开启打印。关闭时将 `ON` 改为 `OFF`，再执行这两条命令。CMake 会记住上一次设置，新配置在下次运行重新构建的程序和配套的 `librobot.so` 时生效。
+
+```sh
+cmake -S . -B build-onnx -DECAT_ENABLE_MOTOR_FEEDBACK_LOG=ON
+cmake --build build-onnx --target mit_ctrl -j2
+```
+
+表格由已有的电机反馈发布线程输出，1 ms 的 EtherCAT 收发线程只采集并入队。此开关替换了旧的关节弧度和十六进制报文打印，仅控制终端表格。LCM 的 `motor_feedback.q` 仍为补偿后的关节角，单位为弧度，原始电机角仅用于本地显示。
+
+## LCM 电机反馈
+
 `motor_feedback` 使用 `motor_feedback_lcmt`。平地导航和导航切换平地、爬楼的构建使用同一个消息定义。关节数组使用 `3 * leg + joint`。腿顺序为前右 FR、前左 FL、后右 RR、后左 RL。每腿顺序为外展 abad、大腿 hip、小腿 knee，分别对应同一 CAN 通道上的电机 ID 1、2、3。
 
 | CSV 列 | 含义 |
