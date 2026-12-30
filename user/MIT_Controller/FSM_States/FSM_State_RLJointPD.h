@@ -9,7 +9,7 @@
 #include "FSM_State.h"
 #include "RapidRLPolicyConfig.h"
 #include "RapidRLPolicyRunner.h"
-#include "rl_robot_state_lcmt.hpp"
+#include "RapidRLTelemetry.h"
 
 /**
  * ONNX Runtime state for the legged_gym Mini Cheetah policy.
@@ -50,6 +50,9 @@ class FSM_State_RLJointPD : public FSM_State<T> {
   void requestEmergencyStop();
 
   lcm::LCM _stateLCM;
+  rapid_rl::TelemetryPublisher _telemetry{_stateLCM};
+  rl_onnx_trace_lcmt _trace{};
+  int64_t _traceSequence = 0;
   rapid_rl::PdGainProfile _pdGainProfile = rapid_rl::PdGainProfile::kRealRobot;
   bool _policyReady = false;
   std::unique_ptr<rapid_rl::OnnxPolicyRunner> _onnxRunner;

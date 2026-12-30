@@ -113,7 +113,7 @@ FSM_State_RLJointPD<T>::FSM_State_RLJointPD(
             << calf_gains.kp << "], Kd=[" << abad_gains.kd << ", "
             << thigh_gains.kd << ", " << calf_gains.kd << "]" << std::endl;
 
-  if (rapid_rl::build_config::kDebugLcmState && !_stateLCM.good()) {
+  if (rapid_rl::build_config::kDebugLcmState && !_telemetry.start()) {
     std::cout << "[LeggedGymRL] WARNING: failed to initialize debug LCM"
               << std::endl;
   }
@@ -215,15 +215,34 @@ void FSM_State_RLJointPD<T>::run() {
     return;
   }
 
-  if (now_us - _lastPolicyRunTimeUs >= kPolicyDtUs) {
+  const bool policy_due = now_us - _lastPolicyRunTimeUs >= kPolicyDtUs;
+  if (policy_due) {
+    if (rapid_rl::build_config::kDebugLcmState) {
+      _trace = {};
+      _trace.sequence = ++_traceSequence;
+      _trace.state_sequence = _stateSequence;
+      _trace.cycle_us = now_us;
+      _trace.mode = static_cast<int32_t>(this->_data->controlParameters->control_mode);
+      _trace.status = 1;
+    }
     runOnnxPolicy(now_us);
     _lastPolicyRunTimeUs = now_us;
+    if (rapid_rl::build_config::kDebugLcmState && _emergencyStop) {
+      _telemetry.submit(_trace);
+    }
   }
   if (_emergencyStop) {
     this->_data->_legController->setEnabled(false);
     return;
   }
   commandTarget(_lastTargetQRobot);
+  if (rapid_rl::build_config::kDebugLcmState && policy_due) {
+    _trace.target_written_us = monotonicTimeUs();
+    const Vec12f applied = rapid_rl::RobotToPolicyOrder(_lastTargetQRobot);
+    std::copy_n(applied.data(), rapid_rl::kActionDim, _trace.applied_q);
+    _trace.status = 0;
+    _telemetry.submit(_trace);
+  }
 }
 
 template <typename T>
@@ -290,10 +309,6 @@ void FSM_State_RLJointPD<T>::onExit() {
 
 template <typename T>
 void FSM_State_RLJointPD<T>::publishRobotState(int64_t now_us) {
-  if (!_stateLCM.good()) {
-    return;
-  }
-
   const Vec12f q_policy = rapid_rl::RobotToPolicyOrder(readRobotQ());
   const Vec12f qd_policy = rapid_rl::RobotToPolicyOrder(readRobotQd());
   const Vec3f command = readVelocityCommand();
@@ -315,7 +330,7 @@ void FSM_State_RLJointPD<T>::publishRobotState(int64_t now_us) {
     state.last_action[i] = _lastActionPolicy[i];
   }
 
-  _stateLCM.publish("rl_robot_state", &state);
+  _telemetry.submit(state);
 }
 
 template <typename T>
@@ -372,6 +387,13 @@ bool FSM_State_RLJointPD<T>::runOnnxPolicy(int64_t now_us) {
   const Vec3f command = readVelocityCommand();
   const Vec3f projected_gravity = readProjectedGravity();
 
+  auto* trace = rapid_rl::build_config::kDebugLcmState ? &_trace : nullptr;
+  if (trace) {
+    trace->command_source = this->_data->controlParameters->use_rc
+        ? this->_data->_desiredStateCommand->rcCommand->rl_command_source : 3;
+    std::copy_n(command.data(), 3, trace->command);
+  }
+
   Vec12f action_policy;
   Vec12f target_policy;
   float inference_time_ms = 0.0f;
@@ -379,13 +401,18 @@ bool FSM_State_RLJointPD<T>::runOnnxPolicy(int64_t now_us) {
   if (!_onnxRunner->infer(
           base_angular_velocity, projected_gravity, command, q_policy,
           qd_policy, _lastActionPolicy, &action_policy, &target_policy,
-          &inference_time_ms, &error)) {
+          &inference_time_ms, &error, trace)) {
     std::cout << "[LeggedGymRL] ONNX Runtime inference failed: " << error
               << std::endl;
     requestEmergencyStop();
     return false;
   }
 
+  if (trace) {
+    trace->inference_ms = inference_time_ms;
+    std::copy_n(action_policy.data(), rapid_rl::kActionDim, trace->clipped_action);
+    std::copy_n(target_policy.data(), rapid_rl::kActionDim, trace->requested_q);
+  }
   rapid_rl::InferenceTimingSummary timing;
   if (_onnxRunner->timingSummary(&timing) &&
       (timing.count == 1 || timing.count == 50 || timing.count % 500 == 0)) {
@@ -396,6 +423,7 @@ bool FSM_State_RLJointPD<T>::runOnnxPolicy(int64_t now_us) {
   }
 
   if (shouldHardStopForInference(inference_time_ms)) {
+    if (trace) trace->status = 2;
     std::cout << "[LeggedGymRL] ONNX Runtime inference exceeded hard timeout: "
               << inference_time_ms << " ms" << std::endl;
     requestEmergencyStop();
@@ -408,7 +436,9 @@ bool FSM_State_RLJointPD<T>::runOnnxPolicy(int64_t now_us) {
     _lastPolicyWarningTimeUs = now_us;
   }
 
-  return acceptPolicyOutput(action_policy, target_policy, true);
+  const bool accepted = acceptPolicyOutput(action_policy, target_policy, true);
+  if (trace && !accepted) trace->status = 3;
+  return accepted;
 }
 
 template <typename T>

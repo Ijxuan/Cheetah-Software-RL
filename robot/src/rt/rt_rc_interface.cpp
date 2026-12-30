@@ -318,6 +318,7 @@ void js_complete(int port)
 
 
 
+        rc_control.rl_command_source = remote_control ? 2 : 1;
         if (remote_control == false)
         {
         rc_control.v_des[0] = -1.0* (float)map.ly / 32768; // 应该是前后速度
@@ -454,6 +455,7 @@ void sbus_packet_complete()
             data.right_stick[i] = deadband(data.right_stick[i], 0.1, -1., 1.);
         }
 
+        rc_control.rl_command_source = 1;
         rc_control.v_des[0] = v_scale * data.left_stick[1];
         rc_control.v_des[1] = -v_scale * data.left_stick[0] / (data.knobs[0] * 1.5f + 2.0f);
         rc_control.v_des[2] = 0;

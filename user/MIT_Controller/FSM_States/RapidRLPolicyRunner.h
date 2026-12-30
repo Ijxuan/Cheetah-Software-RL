@@ -10,6 +10,8 @@
 
 #include "RapidRLPolicyConfig.h"
 
+class rl_onnx_trace_lcmt;
+
 namespace rapid_rl {
 
 struct InferenceTimingSummary {
@@ -36,7 +38,8 @@ class OnnxPolicyRunner {
              Vec12f* action,
              Vec12f* target_q,
              float* inference_time_ms,
-             std::string* error);
+             std::string* error,
+             rl_onnx_trace_lcmt* trace = nullptr);
 
   bool ready() const { return ready_; }
   const std::string& error() const { return error_; }
@@ -64,7 +67,8 @@ class OnnxPolicyRunner {
   Eigen::Matrix<float, kObsDim, 1> observation_history_ =
       Eigen::Matrix<float, kObsDim, 1>::Zero();
 
-  bool runPolicy(Vec12f* action, std::string* error);
+  bool runPolicy(Vec12f* action, std::string* error,
+                 rl_onnx_trace_lcmt* trace = nullptr);
   std::unique_ptr<Ort::Env> env_;
   std::unique_ptr<Ort::Session> session_;
   Ort::Value policy_input_tensor_{nullptr};

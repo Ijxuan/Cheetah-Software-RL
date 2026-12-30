@@ -7,9 +7,17 @@
 #include <sys/stat.h>
 
 #include "RapidRLBuildConfig.h"
+#include "rl_onnx_trace_lcmt.hpp"
+#include <time.h>
 
 namespace rapid_rl {
 namespace {
+
+int64_t monotonicUs() noexcept {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
 
 constexpr size_t kTimingSampleCapacity = 1000;
 
@@ -179,7 +187,8 @@ bool OnnxPolicyRunner::infer(const Vec3f& base_angular_velocity,
                                  Vec12f* action,
                                  Vec12f* target_q,
                                  float* inference_time_ms,
-                                 std::string* error) {
+                                 std::string* error,
+                                 rl_onnx_trace_lcmt* trace) {
   if (error) {
     error->clear();
   }
@@ -229,7 +238,7 @@ bool OnnxPolicyRunner::infer(const Vec3f& base_angular_velocity,
             .eval();
     observation_history_.template head<kOneStepObsDim>() = current_obs;
 
-    if (!runPolicy(action, error)) return false;
+    if (!runPolicy(action, error, trace)) return false;
     *action = ClipPolicyAction(*action);
     *target_q = ActionToTargetQPolicyOrder(*action);
 
@@ -249,11 +258,18 @@ bool OnnxPolicyRunner::infer(const Vec3f& base_angular_velocity,
   return true;
 }
 
-bool OnnxPolicyRunner::runPolicy(Vec12f* action, std::string* error) {
+bool OnnxPolicyRunner::runPolicy(Vec12f* action, std::string* error,
+                                 rl_onnx_trace_lcmt* trace) {
   const char* inputs[] = {input_name_.c_str()};
   const char* outputs[] = {output_name_.c_str()};
-  auto values = session_->Run(Ort::RunOptions{nullptr}, inputs,
+  Ort::RunOptions options{nullptr};
+  if (trace) {
+    std::copy_n(observation_history_.data(), kObsDim, trace->input);
+    trace->run_start_us = monotonicUs();
+  }
+  auto values = session_->Run(options, inputs,
                               &policy_input_tensor_, 1, outputs, 1);
+  if (trace) trace->run_end_us = monotonicUs();
   const auto info = values[0].GetTensorTypeAndShapeInfo();
   if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
       info.GetShape() != std::vector<int64_t>{1, kActionDim}) {
@@ -262,6 +278,7 @@ bool OnnxPolicyRunner::runPolicy(Vec12f* action, std::string* error) {
   }
   const float* data = values[0].GetTensorData<float>();
   for (int i = 0; i < kActionDim; ++i) (*action)[i] = data[i];
+  if (trace) std::copy_n(data, kActionDim, trace->raw_action);
   if (!action->allFinite()) {
     if (error) *error = "ONNX policy produced non-finite actions";
     return false;

@@ -1,0 +1,24 @@
+// One inference attempt. All vectors use policy order FL, FR, RL, RR.
+// Unless marked otherwise, timestamps are CLOCK_MONOTONIC microseconds.
+struct rl_onnx_trace_lcmt {
+    int64_t sequence;
+    int64_t state_sequence;     // last rl_robot_state attempted this entry
+    int64_t cycle_us;
+    int64_t run_start_us;       // immediately before Ort::Session::Run
+    int64_t run_end_us;         // immediately after Run returned
+    int64_t target_written_us;  // software PD target write, zero if not applied
+    int64_t publish_us;         // background publisher
+    int64_t publish_unix_us;    // wall clock sample for log alignment
+    int64_t queue_drops;        // cumulative dropped trace frames
+    int64_t publish_errors;     // cumulative prior trace publish failures
+    int32_t mode;
+    int32_t command_source;     // 0 unknown, 1 joystick, 2 navigation, 3 GUI
+    int32_t status;             // 0 applied, 1 inference failed, 2 timeout, 3 rejected
+    float inference_ms;         // original runner timing including pre/postprocessing
+    float command[3];           // vx, vy, yaw rate before observation scaling
+    float input[270];           // newest frame first
+    float raw_action[12];
+    float clipped_action[12];
+    float requested_q[12];      // before joint and delta limits
+    float applied_q[12];        // actual software target after both limits
+}

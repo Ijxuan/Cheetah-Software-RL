@@ -59,3 +59,11 @@ add_test(NAME himloco_onnx_policy_inference COMMAND rapid_rl_policy_benchmark 10
 # Recent ONNX Runtime headers require C++17; keep bundled dependencies on C++14.
 set_target_properties(mit_ctrl rapid_rl_policy_benchmark PROPERTIES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+
+add_executable(rl_telemetry_test
+  ../../tests/rl_telemetry_test.cpp
+  FSM_States/RapidRLPolicyRunner.cpp
+  FSM_States/RapidRLTelemetry.cpp)
+set_target_properties(rl_telemetry_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+target_link_libraries(rl_telemetry_test onnxruntime lcm pthread)
+add_test(NAME rl_telemetry COMMAND rl_telemetry_test)

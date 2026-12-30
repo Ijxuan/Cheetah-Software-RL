@@ -16,6 +16,7 @@ class rc_control_settings {
     double     omega_des[3]; // -1 ~ 1
     double     variable[3];
     double     step_height;
+    int        rl_command_source; // Same locked snapshot as v_des: 0 unknown, 1 remote, 2 nav.
 };
 
 // Latest cmd_vel values from LCM.
