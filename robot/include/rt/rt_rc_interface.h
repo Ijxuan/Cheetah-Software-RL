@@ -13,6 +13,9 @@ struct rc_input_diagnostics {
     int lx = 0, ly = 0, rx = 0, rb = 0, rt = 0;
     uint64_t event_sequence = 0;
     double event_age_ms = -1.;
+    int last_gait = -1, confirmations = 0;
+    uint64_t auto_selection_sequence = 0;
+    double nav_received_s = -1., nav_vx = 0., nav_wz = 0., cooldown_ms = 0.;
     int navigation_state = 0; // NavigationCommand::State
 };
 

@@ -18,7 +18,34 @@ class CountingEstimator : public GenericEstimator<float> {
   void run() override { ++estimator_runs; }
 };
 
-int main() {
+struct TraceReceiver {
+  bool waiting = false, blending = false, released = false, blocked = false;
+  int64_t last_onnx = 0;
+  void onNav(const lcm::ReceiveBuffer*, const std::string&, const rl_nav_trace_lcmt* m) {
+    using Phase = RLPolicySwitch::Phase;
+    const auto phase = static_cast<Phase>(m->phase);
+    if (m->history_sampled && m->zero_gate)
+      check(m->policy_command[0] == 0.f, "gated command leaked into telemetry");
+    if (m->active_mode == 54) check(!m->onnx_sequence, "HIM trace on flat");
+    if (m->navigation_state == 2 && m->history_sampled) {
+      waiting |= phase == Phase::Waiting && m->active_mode == 54 &&
+          m->requested_mode == 53 && m->zero_gate && m->rc_command[0] > .29f;
+      blending |= phase == Phase::Blending && m->active_mode == 53 &&
+          m->blend > 0.f && m->blend < 1.f && m->zero_gate && m->onnx_sequence;
+      released |= phase == Phase::Running && m->active_mode == 53 &&
+          !m->zero_gate && m->policy_command[0] == .4f && m->onnx_sequence;
+    }
+    blocked |= phase == Phase::Blocked && m->zero_gate;
+  }
+  void onTrace(const lcm::ReceiveBuffer*, const std::string&, const rl_onnx_trace_lcmt* m) {
+    check(m->mode == 53 && m->sequence > last_onnx && m->status == 0 &&
+          m->run_end_us >= m->run_start_us && m->target_written_us >= m->run_end_us,
+          "invalid ONNX timing, status or controller");
+    last_onnx = m->sequence;
+  }
+};
+
+int main(int argc, char**) {
   using namespace rapid_rl;
   using Phase = RLPolicySwitch::Phase;
   gMasterConfig.simulated = false;
@@ -48,7 +75,13 @@ int main() {
     legs.datas[leg].p << 0.f, 0.f, -.28f;
   }
   int64_t time = 1000000;
-  auto context = std::make_shared<RLControlContext<float>>(&data, false, [&] { return time; });
+  const bool trace = argc > 1;
+  TraceReceiver receiver;
+  lcm::LCM bus("memq://");
+  bus.subscribe("rl_nav_trace", &TraceReceiver::onNav, &receiver);
+  bus.subscribe("rl_onnx_trace", &TraceReceiver::onTrace, &receiver);
+  auto context = std::make_shared<RLControlContext<float>>(
+      &data, trace, [&] { return time; }, &bus);
   auto& state = *context;
   FSM_State_RLFlat<float> flat(&data, context);
   FSM_State_RLStairs<float> stairs(&data, context);
@@ -91,6 +124,10 @@ int main() {
       const int64_t sample_time = state.flatHistory().latest().time_us;
       const auto him_history = state.stairsRunner().observationHistory();
       fsm.runFSM();
+      // Allow the normal-priority worker to drain accelerated simulation time.
+      if (trace && i % 100 == 0) {
+        while (bus.handleTimeout(3) > 0) {}
+      }
       check(fsm.currentState == (state.policySwitch().active() == RLController::Flat ?
             static_cast<FSM_State<float>*>(&flat) : static_cast<FSM_State<float>*>(&stairs)),
             "policy owner diverged from ControlFSM.currentState");
@@ -250,6 +287,11 @@ int main() {
   check(fsm.currentState == &flat, "GUI mode 54 did not transition to flat");
   params.control_mode = K_PASSIVE; time += 2000; fsm.runFSM();
   check(fsm.currentState == &passive && !state.flatHistory().ready(), "GUI passive left stale histories");
+  if (trace) {
+    while (bus.handleTimeout(5) > 0) {}
+    check(receiver.waiting && receiver.blending && receiver.released &&
+          receiver.blocked && receiver.last_onnx > 0, "missing handover trace");
+  }
   std::cout << "PASS: ControlFSM real state identities, persistent histories, both handovers, OFF/recovery/GUI; max blend delta="
             << max_blend_delta << " rad; no motor interface started\n";
 }

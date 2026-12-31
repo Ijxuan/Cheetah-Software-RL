@@ -87,9 +87,9 @@ float simulationPdGainOrFallback(double requested_gain, float fallback_gain) {
 template <typename T>
 RLControlContext<T>::RLControlContext(
     ControlFSMData<T>* _controlFSMData, bool publish_debug_state,
-    std::function<int64_t()> clock)
+    std::function<int64_t()> clock, lcm::LCM* debug_bus)
     : _data(_controlFSMData), _clock(clock ? std::move(clock) : monotonicTimeUs),
-      _stateLCM(getLcmUrl(255)) {
+      _stateLCM(getLcmUrl(255)), _telemetry(debug_bus ? *debug_bus : _stateLCM) {
   _publishDebugState = publish_debug_state && rapid_rl::build_config::kDebugLcmState;
   std::cout << "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
             << std::endl;
@@ -115,7 +115,8 @@ RLControlContext<T>::RLControlContext(
             << calf_gains.kp << "], Kd=[" << abad_gains.kd << ", "
             << thigh_gains.kd << ", " << calf_gains.kd << "]" << std::endl;
 
-  if (_publishDebugState && !_stateLCM.good()) {
+  if (_publishDebugState && !_telemetry.start()) {
+    _publishDebugState = false;
     std::cout << "[LeggedGymRL] WARNING: failed to initialize debug LCM"
               << std::endl;
   }
@@ -259,17 +260,33 @@ void RLControlContext<T>::runAtTime(RLController owner, int64_t now_us) {
   }
 
   const bool sample_due = now_us - _lastHistoryTimeUs >= 10000;
+  // Capture the gate actually used by updateHistories, before tick/finishBlend.
+  const bool gate = _switch.zeroCommand();
+  const auto phase_before = _switch.phase();
+  bool ran = false;
   if (sample_due && !updateHistories(now_us)) {
     requestEmergencyStop();
     return;
   }
   _switch.tick(now_us, handoverEligible(_switch.requested()),
                _flatHistory.ready() && _onnxRunner->historyReady());
+  const bool snapshot = _publishDebugState &&
+      (sample_due || phase_before != _switch.phase() || _reportedPhase != _switch.phase());
+  if (snapshot) {
+    _nav = {};
+    _nav.phase = static_cast<int>(_switch.phase());
+    _nav.zero_gate = gate;
+    _nav.blend = _switch.blend(now_us);
+    const bool rc = _data->controlParameters->use_rc;
+    _nav.command_source = !rc ? 3 :
+        (_data->_desiredStateCommand->rcCommand->input_diagnostics.navigation_state ? 2 : 1);
+  }
   // A prepared observation was recorded with zero command this cycle. Keep it
   // until the next policy frame, then resume the newest live RC/nav command.
   if (sample_due && _switch.phase() != RLPolicySwitch::Phase::Preparing &&
       (_switch.active() == RLController::Flat ? _flatHistory.ready() : _onnxRunner->historyReady()) &&
       (owner == RLController::Flat || _stairsObservationDue)) {
+    ran = true;
     if (owner == RLController::Flat) runFlatPolicy(now_us);
     else runOnnxPolicy(now_us);
     _lastPolicyRunTimeUs = now_us;
@@ -283,10 +300,12 @@ void RLControlContext<T>::runAtTime(RLController owner, int64_t now_us) {
   }
   reportSwitch();
   if (_emergencyStop) {
+    if (snapshot) recordNavigation(sample_due, ran);
     this->_data->_legController->setEnabled(false);
     return;
   }
   commandTarget(_lastTargetQRobot);
+  if (snapshot) recordNavigation(sample_due, ran);
   if (_publishDebugState &&
       now_us - _lastStatePublishTimeUs >= kStatePublishDtUs) {
     publishRobotState(now_us);
@@ -451,11 +470,57 @@ void RLControlContext<T>::stop() {
 }
 
 template <typename T>
-void RLControlContext<T>::publishRobotState(int64_t now_us) {
-  if (!_stateLCM.good()) {
-    return;
+void RLControlContext<T>::recordNavigation(bool sampled, bool ran) {
+  const bool onnx = ran && _switch.active() == RLController::Stairs;
+  if (!_emergencyStop) {
+    if (onnx) _trace.target_written_us = monotonicTimeUs();
+    const auto applied = rapid_rl::RobotToPolicyOrder(_lastTargetQRobot);
+    std::copy_n(applied.data(), 12, _nav.applied_q);
+    if (onnx) {
+      std::copy_n(applied.data(), 12, _trace.applied_q);
+      _trace.status = 0;
+    }
   }
+  if (onnx) _telemetry.submit(_trace);
+  _nav.sequence = ++_navSequence;
+  _nav.cycle_us = _controlTimeUs;
+  _nav.onnx_sequence = onnx ? _trace.sequence : 0;
+  _nav.active_mode = activeMode();
+  _nav.requested_mode = _switch.requested() == RLController::Flat ? K_RL_FLAT : K_RL_STAIRS;
+  _nav.phase_after = static_cast<int>(_switch.phase());
+  _nav.zero_gate_after = _switch.zeroCommand();
+  _nav.history_sampled = sampled;
+  _nav.policy_ran = ran;
+  _nav.emergency_stop = _emergencyStop;
+  _nav.nav_age_ms = _nav.joystick_age_ms = -1;
+  _nav.last_gait = -1;
+  if (sampled) std::copy_n(_flatHistory.latest().command.data(), 3, _nav.policy_command);
+  if (_data->controlParameters->use_rc) {
+    const auto& rc = *_data->_desiredStateCommand->rcCommand;
+    const auto& d = rc.input_diagnostics;
+    _nav.selection_sequence = rc.rl_selection_sequence;
+    _nav.auto_selection = rc.rl_selection_sequence != 0 &&
+                          rc.rl_selection_sequence == d.auto_selection_sequence;
+    _nav.navigation_state = d.navigation_state;
+    _nav.joystick_sequence = d.event_sequence;
+    _nav.joystick_age_ms = d.event_age_ms;
+    _nav.rb = d.rb;
+    _nav.rt = d.rt;
+    _nav.confirmations = d.confirmations;
+    _nav.cooldown_ms = d.cooldown_ms;
+    _nav.last_gait = d.last_gait;
+    if (d.nav_received_s >= 0.) _nav.nav_age_ms = (_controlTimeUs * 1e-6 - d.nav_received_s) * 1000.;
+    _nav.nav_raw[0] = d.nav_vx;
+    _nav.nav_raw[1] = d.nav_wz;
+    _nav.rc_command[0] = rc.v_des[0];
+    _nav.rc_command[1] = rc.v_des[1];
+    _nav.rc_command[2] = rc.omega_des[2];
+  }
+  _telemetry.submit(_nav);
+}
 
+template <typename T>
+void RLControlContext<T>::publishRobotState(int64_t now_us) {
   const Vec12f q_policy = rapid_rl::RobotToPolicyOrder(readRobotQ());
   const Vec12f qd_policy = rapid_rl::RobotToPolicyOrder(readRobotQd());
   const Vec3f command = readVelocityCommand();
@@ -477,7 +542,7 @@ void RLControlContext<T>::publishRobotState(int64_t now_us) {
     state.last_action[i] = _lastActionPolicy[i];
   }
 
-  _stateLCM.publish("rl_robot_state", &state);
+  _telemetry.submit(state);
 }
 
 template <typename T>
@@ -530,6 +595,17 @@ void RLControlContext<T>::commandTarget(const Vec12f& target_q_robot) {
 
 template <typename T>
 bool RLControlContext<T>::runOnnxPolicy(int64_t now_us) {
+  auto* trace = _publishDebugState ? &_trace : nullptr;
+  if (trace) {
+    *trace = {};
+    trace->sequence = ++_traceSequence;
+    trace->state_sequence = _stateSequence;
+    trace->cycle_us = now_us;
+    trace->mode = activeMode();
+    trace->command_source = _nav.command_source;
+    trace->status = 1;
+    std::copy_n(_flatHistory.latest().command.data(), 3, trace->command);
+  }
   if (!_onnxRunner || !_onnxRunner->ready()) {
     std::cout << "[LeggedGymRL] ONNX Runtime policy is not ready; disabling RL"
               << std::endl;
@@ -542,14 +618,21 @@ bool RLControlContext<T>::runOnnxPolicy(int64_t now_us) {
   float inference_time_ms = 0.0f;
   std::string error;
   if (!_onnxRunner->inferFromHistory(&action_policy, &target_policy,
-          &inference_time_ms, &error)) {
+          &inference_time_ms, &error, trace)) {
     std::cout << "[LeggedGymRL] ONNX Runtime inference failed: " << error
               << std::endl;
     requestEmergencyStop();
     return false;
   }
 
+  if (trace) {
+    trace->inference_ms = inference_time_ms;
+    std::copy_n(action_policy.data(), 12, trace->clipped_action);
+    std::copy_n(target_policy.data(), 12, trace->requested_q);
+    trace->status = 3;
+  }
   if (shouldHardStopForInference(inference_time_ms)) {
+    if (trace) trace->status = 2;
     std::cout << "[LeggedGymRL] ONNX Runtime inference exceeded hard timeout: "
               << inference_time_ms << " ms" << std::endl;
     requestEmergencyStop();
@@ -603,6 +686,7 @@ bool RLControlContext<T>::acceptPolicyOutput(
     return reject("non-finite action or target");
   }
 
+  if (_publishDebugState) std::copy_n(target_policy.data(), 12, _nav.requested_q);
   Vec12f clamped_target_policy = target_policy;
   for (int i = 0; i < rapid_rl::kActionDim; ++i) {
     const float lower = jointLowerLimit(i);

@@ -12,7 +12,7 @@
 #include "RapidRLPolicyRunner.h"
 #include "FlatPolicyRunner.h"
 #include "RLPolicySwitch.h"
-#include "rl_robot_state_lcmt.hpp"
+#include "RapidRLTelemetry.h"
 
 // Shared data, runners, history and output protection. This is NOT an FSM state.
 // Only an owning RL state may execute its fixed policy; activate() is called by
@@ -23,7 +23,8 @@ class RLControlContext {
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   RLControlContext(ControlFSMData<T>* _controlFSMData,
                       bool publish_debug_state = true,
-                      std::function<int64_t()> clock = {});
+                      std::function<int64_t()> clock = {},
+                      lcm::LCM* debug_bus = nullptr);
   ~RLControlContext();
 
   int64_t nowUs() const { return _clock(); }
@@ -46,6 +47,7 @@ class RLControlContext {
   using Vec3f = Eigen::Matrix<float, 3, 1>;
   using Vec12f = Eigen::Matrix<float, rapid_rl::kActionDim, 1>;
 
+  void recordNavigation(bool sampled, bool ran);
   void publishRobotState(int64_t now_us);
   void commandTarget(const Vec12f& target_q_robot);
   bool runOnnxPolicy(int64_t now_us);
@@ -72,6 +74,10 @@ class RLControlContext {
   std::function<int64_t()> _clock;
   bool _sessionActive = false;
   lcm::LCM _stateLCM;
+  rapid_rl::TelemetryPublisher _telemetry;
+  rl_onnx_trace_lcmt _trace{};
+  rl_nav_trace_lcmt _nav{};
+  int64_t _traceSequence = 0, _navSequence = 0;
   rapid_rl::PdGainProfile _pdGainProfile = rapid_rl::PdGainProfile::kRealRobot;
   bool _policyReady = false;
   bool _publishDebugState = true;

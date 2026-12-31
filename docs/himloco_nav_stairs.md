@@ -1,9 +1,11 @@
 # HIM ONNX 导航爬楼梯接入
 
+[双策略交接与 ONNX 遥测采集说明](onnx_lcm_trace.md)
+
 分支 `himloco-onnx-nav-stairs` 在上层 `ControlFSM` 中注册两个独立状态：
 Start 请求 `RL_FLAT`（54），Back 请求 `RL_STAIRS`（53）。原 `RL_JOINT_PD=53`
 保留为楼梯模式的兼容名称。导航提供速度和可选的步态切换请求，导航切换时先零速等待 1 秒再平滑交接，并保留导航
-控制权。导航步态自动切换默认关闭；启用编译开关后通过相同的交接流程请求切换。
+控制权。导航步态自动切换默认开启，沿用相同交接流程。已有构建目录以 CMake 缓存为准。
 
 实体罗技手柄 Start（Linux 按钮编号 7）进入平地，Back（编号 6）进入楼梯。
 十字键只记录轴 6/7 的值，没有绑定功能；手柄 Mode 键可能在设备侧互换左摇杆与十字键。
@@ -110,7 +112,7 @@ lcm-gen -x --cpp-hpath lcm-types/cpp lcm-types/stair_state_msg.lcm
 0 对应平地 `RL_FLAT=54`，1 和 2 都对应楼梯 `RL_STAIRS=53`。
 `is_stairs`、`distance`、`slope` 仅作为诊断字段，不构成切换条件。
 
-编译开关 `NAVIGATION_CONTROLLER_SWITCH_ENABLED` 默认关闭。先保持为 0 测试：
+编译开关 `NAVIGATION_CONTROLLER_SWITCH_ENABLED` 默认开启。如需只记录请求，可显式设为 0。
 
 ```bash
 cmake -S . -B build-onnx -DNAVIGATION_CONTROLLER_SWITCH_ENABLED=0

@@ -1,0 +1,35 @@
+// Dual-policy snapshots, CLOCK_MONOTONIC microseconds. Joint arrays in HIM order.
+struct rl_nav_trace_lcmt {
+    int64_t sequence;
+    int64_t cycle_us;
+    int64_t selection_sequence;
+    int64_t onnx_sequence;
+    int64_t joystick_sequence;
+    int64_t queue_drops;
+    int64_t publish_errors;
+    int32_t active_mode;
+    int32_t requested_mode;
+    int32_t navigation_state;
+    int32_t phase;
+    int32_t phase_after;
+    int32_t command_source;
+    int32_t last_gait;
+    int32_t confirmations;
+    int32_t rb;
+    int32_t rt;
+    int8_t auto_selection;
+    int8_t zero_gate;
+    int8_t zero_gate_after;
+    int8_t history_sampled;
+    int8_t policy_ran;
+    int8_t emergency_stop;
+    float blend;
+    float cooldown_ms;
+    float joystick_age_ms;
+    float nav_age_ms;
+    float nav_raw[2];
+    float rc_command[3];
+    float policy_command[3];
+    float requested_q[12];
+    float applied_q[12];
+}

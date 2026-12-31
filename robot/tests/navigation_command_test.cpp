@@ -232,6 +232,8 @@ int main() {
           NavigationGaitResult::Confirming && gait_diagnostics.confirmations == i,
           "up/down packets did not share five-count confirmation");
     get_rc_control_settings(&out);
+    check(out.input_diagnostics.confirmations == i &&
+          out.input_diagnostics.last_gait == (i % 2 ? 1 : 2), "invalid gait telemetry");
     check(out.mode == RC_mode::RL_FLAT && out.rl_selection_sequence == nav_sequence,
           "unconfirmed request changed RC selection");
   }
@@ -277,6 +279,11 @@ int main() {
         out.rl_selection_sequence == nav_sequence + NAVIGATION_CONTROLLER_SWITCH_ENABLED &&
         near(out.v_des[0], .3) && near(out.omega_des[2], .1),
         "flat request lost navigation velocity or mutated print-only selection");
+  check(out.input_diagnostics.nav_received_s > 0. &&
+        near(out.input_diagnostics.nav_vx, .3) && near(out.input_diagnostics.nav_wz, .1) &&
+        (!NAVIGATION_CONTROLLER_SWITCH_ENABLED ||
+         out.input_diagnostics.auto_selection_sequence == out.rl_selection_sequence),
+        "missing navigation input or auto-selection telemetry");
   // Prove DOWN by itself can select stairs, not only follow an UP packet.
   // End the previous pending request without creating a synthetic cooldown.
   update_navigation_handover(false);

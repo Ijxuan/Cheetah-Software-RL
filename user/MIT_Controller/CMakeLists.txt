@@ -68,3 +68,14 @@ add_test(NAME dual_rl_controller COMMAND dual_rl_controller_test)
 # Recent ONNX Runtime headers require C++17; keep bundled dependencies on C++14.
 set_target_properties(mit_ctrl mit_controller_core rapid_rl_policy_benchmark dual_rl_policy_test dual_rl_controller_test PROPERTIES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+
+add_executable(rl_telemetry_test
+  ../../tests/rl_telemetry_test.cpp
+  FSM_States/RapidRLPolicyRunner.cpp
+  FSM_States/RapidRLTelemetry.cpp)
+set_target_properties(rl_telemetry_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+target_link_libraries(rl_telemetry_test onnxruntime lcm pthread)
+add_test(NAME rl_telemetry COMMAND rl_telemetry_test)
+if(RAPID_RL_DEBUG_LCM_STATE)
+  add_test(NAME dual_rl_controller_trace COMMAND dual_rl_controller_test --telemetry)
+endif()

@@ -1,0 +1,8 @@
+// Derived on the logging PC using the same ONNX graph, not measured by the robot.
+struct rl_estimator_replay_lcmt {
+    int64_t sequence;
+    int64_t cycle_us;
+    float actor_velocity[3];
+    float latent[16];
+    float max_action_error;
+}

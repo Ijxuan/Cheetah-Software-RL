@@ -26,8 +26,15 @@ static double navigation_time()
 void set_cmd_vel_command(double vx, double wz)
 {
     std::lock_guard<std::mutex> lock(lcm_get_set_mutex);
-    if (RC_mode::isRL(rc_control.mode))
-        navigation.receive(vx, wz, navigation_time());
+    if (RC_mode::isRL(rc_control.mode)) {
+        const double now = navigation_time();
+        if (navigation.receive(vx, wz, now)) {
+            auto& d = rc_control.input_diagnostics;
+            d.nav_received_s = now;
+            d.nav_vx = vx;
+            d.nav_wz = wz;
+        }
+    }
 }
 
 NavigationGaitDiagnostics get_navigation_gait_diagnostics()
@@ -52,6 +59,7 @@ NavigationGaitResult set_navigation_gait_command(int gait, NavigationGaitDiagnos
 {
     std::lock_guard<std::mutex> lock(lcm_get_set_mutex);
     if (diagnostics) *diagnostics = NavigationGaitDiagnostics{};
+    rc_control.input_diagnostics.last_gait = gait;
     if (gait < 0 || gait > 2) {
         navigation_gait.resetConfirmation();
         return NavigationGaitResult::Invalid;
@@ -93,6 +101,7 @@ NavigationGaitResult set_navigation_gait_command(int gait, NavigationGaitDiagnos
     navigation_gait.resetConfirmation();
 #if NAVIGATION_CONTROLLER_SWITCH_ENABLED
     ++rc_control.rl_selection_sequence;
+    rc_control.input_diagnostics.auto_selection_sequence = rc_control.rl_selection_sequence;
     rc_control.mode = target;
     navigation_gait.requestSubmitted();
     return NavigationGaitResult::Requested;
@@ -110,7 +119,8 @@ void get_rc_control_settings(void *settings)
     if (!RC_mode::isRL(rc_control.mode)) navigation.cancel();
     auto snapshot = rc_control;
     double vx = 0., wz = 0.;
-    if (navigation.sample(navigation_time(), &vx, &wz)) {
+    const double sample_time = navigation_time();
+    if (navigation.sample(sample_time, &vx, &wz)) {
         snapshot.v_des[0] = vx;
         snapshot.v_des[1] = snapshot.v_des[2] = 0.;
         snapshot.omega_des[0] = snapshot.omega_des[1] = 0.;
@@ -120,6 +130,9 @@ void get_rc_control_settings(void *settings)
     if (navigation.state() != NavigationCommand::State::Waiting &&
         navigation.state() != NavigationCommand::State::Active)
         navigation_gait.resetConfirmation();
+    // Reuse the existing lock and clock sample. No extra polling from the FSM.
+    snapshot.input_diagnostics.confirmations = navigation_gait.confirmations();
+    snapshot.input_diagnostics.cooldown_ms = navigation_gait.remainingCooldown(sample_time) * 1000.;
     if (snapshot.input_diagnostics.joystick_valid)
         snapshot.input_diagnostics.event_age_ms =
             (navigation_time() - last_joystick_event_time) * 1000.;
